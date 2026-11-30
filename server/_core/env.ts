@@ -7,9 +7,15 @@ export const ENV = {
   isProduction: process.env.NODE_ENV === "production",
   forgeApiUrl: process.env.BUILT_IN_FORGE_API_URL ?? "",
   forgeApiKey: process.env.BUILT_IN_FORGE_API_KEY ?? "",
-  openRouterApiKey: process.env.OPENROUTER_API_KEY ?? "",
+  // Penyedia AI (kompatibel OpenAI). AI_* lebih diutamakan; nama lama OPENROUTER_* tetap dibaca.
+  openRouterApiKey: process.env.AI_API_KEY || process.env.OPENROUTER_API_KEY || "",
   openRouterBaseUrl:
-    process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1",
+    process.env.AI_BASE_URL || process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1",
+  aiModel: process.env.AI_MODEL || "openai/gpt-6-luna",
+  // Untuk fitur yang membaca gambar. Kosong berarti sama dengan pengaturan teks; AI_VISION_MODEL=off mematikannya.
+  aiVisionBaseUrl: process.env.AI_VISION_BASE_URL || "",
+  aiVisionApiKey: process.env.AI_VISION_API_KEY || "",
+  aiVisionModel: process.env.AI_VISION_MODEL || "",
   pilotAdminEmail: process.env.PILOT_ADMIN_EMAIL ?? "",
   pilotAdminPassword: process.env.PILOT_ADMIN_PASSWORD ?? "",
   enforceTwoFactor: process.env.ENFORCE_TWO_FACTOR !== "false",
@@ -42,4 +48,5 @@ export function validateRuntimeEnvironment() {
   new URL(ENV.databaseUrl);
   if (ENV.oAuthServerUrl) new URL(ENV.oAuthServerUrl);
   new URL(ENV.openRouterBaseUrl);
+  if (ENV.aiVisionBaseUrl) new URL(ENV.aiVisionBaseUrl);
 }

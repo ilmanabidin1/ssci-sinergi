@@ -3,7 +3,7 @@ import {
   type SSCIClassification,
 } from "@shared/ssciMethodology";
 import { z } from "zod";
-import { ENV } from "./_core/env";
+import { aiConfig, chatCompletion, parseJsonContent } from "./aiProvider";
 import type { ScoreBreakdown } from "./scoring";
 
 export const OPENROUTER_RECOMMENDATION_MODEL = "openai/gpt-6-luna";
@@ -24,14 +24,6 @@ const narrativeSchema = z.object({
   recommendation: z.string().trim().min(1).max(3000),
 });
 
-const responseSchema = z.object({
-  choices: z.array(
-    z.object({
-      message: z.object({ content: z.string() }),
-    })
-  ).min(1),
-});
-
 export type NarrativeResult = {
   recommendation: string;
   status: "generated" | "rule_fallback";
@@ -43,25 +35,15 @@ export async function generateNarrativeRecommendation(
   input: NarrativeInput,
   options: { fetch?: typeof fetch; timeoutMs?: number } = {}
 ): Promise<NarrativeResult> {
-  if (!ENV.openRouterApiKey) {
+  if (!aiConfig("text").enabled) {
     return fallback(input);
   }
 
-  const fetchImpl = options.fetch ?? fetch;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 20_000);
 
   try {
-    const response = await fetchImpl(`${ENV.openRouterBaseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ENV.openRouterApiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://ssci-sinergi-production.up.railway.app",
-        "X-Title": "SSCI Sinergi",
-      },
-      body: JSON.stringify({
-        model: OPENROUTER_RECOMMENDATION_MODEL,
+    const { content, model } = await chatCompletion("text", {
         temperature: 0.2,
         max_tokens: 700,
         response_format: { type: "json_object" },
@@ -76,28 +58,18 @@ export async function generateNarrativeRecommendation(
             content: JSON.stringify(input),
           },
         ],
-      }),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(`OpenRouter request failed with status ${response.status}`);
-    }
-
-    const parsedResponse = responseSchema.parse(await response.json());
-    const parsedNarrative = narrativeSchema.parse(
-      JSON.parse(parsedResponse.choices[0]!.message.content)
-    );
+    }, { fetch: options.fetch, signal: controller.signal });
+    const parsedNarrative = narrativeSchema.parse(parseJsonContent(content));
 
     return {
       recommendation: parsedNarrative.recommendation,
       status: "generated",
-      model: OPENROUTER_RECOMMENDATION_MODEL,
+      model,
       promptVersion: SSCI_RECOMMENDATION_PROMPT_VERSION,
     };
   } catch (error) {
     console.warn(
-      "[OpenRouter] Narrative unavailable; using deterministic fallback:",
+      "[AI] Narrative unavailable; using deterministic fallback:",
       error instanceof Error ? error.message : "Unknown error"
     );
     return fallback(input);

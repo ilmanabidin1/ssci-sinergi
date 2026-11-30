@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { ENV } from "./_core/env";
+import { AiHttpError, aiConfig, chatCompletion, parseJsonContent } from "./aiProvider";
 
 export const OPENROUTER_SURVEY_MODEL = "openai/gpt-6-luna";
 export const SURVEY_TIMEOUT_MS = 30_000;
@@ -56,12 +56,8 @@ const surveyAnalysisSchema = z.object({
   confidence: z.number().min(0).max(1),
 }).strict();
 
-const openRouterResponseSchema = z.object({
-  choices: z.array(z.object({ message: z.object({ content: z.string() }) })).min(1),
-});
-
 export type SurveyAnalysisResult = z.infer<typeof surveyAnalysisSchema> & {
-  model: typeof OPENROUTER_SURVEY_MODEL;
+  model: string;
 };
 
 export async function analyzeSurveyImage(
@@ -69,23 +65,13 @@ export async function analyzeSurveyImage(
   contentType: SurveyContentType,
   options: { fetch?: typeof fetch; timeoutMs?: number } = {}
 ): Promise<SurveyAnalysisResult> {
-  if (!ENV.openRouterApiKey) throw new SurveyProviderError("Survey AI provider unavailable");
+  if (!aiConfig("vision").enabled) throw new SurveyProviderError("Survey AI provider unavailable");
 
-  const fetchImpl = options.fetch ?? fetch;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? SURVEY_TIMEOUT_MS);
 
   try {
-    const response = await fetchImpl(`${ENV.openRouterBaseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ENV.openRouterApiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://ssci-sinergi-production.up.railway.app",
-        "X-Title": "SSCI Sinergi",
-      },
-      body: JSON.stringify({
-        model: OPENROUTER_SURVEY_MODEL,
+    const { content, model } = await chatCompletion("vision", {
         temperature: 0.1,
         max_tokens: 900,
         response_format: {
@@ -133,16 +119,12 @@ export async function analyzeSurveyImage(
             ],
           },
         ],
-      }),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) throw new SurveyProviderError("Survey AI request failed");
-    const providerResponse = openRouterResponseSchema.parse(await response.json());
-    const parsed = surveyAnalysisSchema.parse(JSON.parse(providerResponse.choices[0]!.message.content));
-    return { ...parsed, model: OPENROUTER_SURVEY_MODEL };
+    }, { fetch: options.fetch, signal: controller.signal });
+    const parsed = surveyAnalysisSchema.parse(parseJsonContent(content));
+    return { ...parsed, model };
   } catch (error) {
     if (error instanceof SurveyProviderError) throw error;
+    if (error instanceof AiHttpError) throw new SurveyProviderError("Survey AI request failed");
     throw new SurveyProviderError("Survey AI response was invalid");
   } finally {
     clearTimeout(timeout);

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { ENV } from "./_core/env";
+import { AiHttpError, aiConfig, chatCompletion, parseJsonContent } from "./aiProvider";
 import { MAX_STATEMENT_ROWS, type BprsProfile, type BprsScoreResult } from "@shared/bprsTemplate";
 import { isBadanUsaha } from "@shared/bprsPolicy";
 import { benchmarkText, computeRatios, financialChecks, isPeriodEmpty, isValidNpwp, type CompanyProfile } from "@shared/financialStatements";
@@ -14,10 +14,6 @@ export class AiInputError extends Error {}
 export class AiProviderError extends Error {}
 
 type FetchOptions = { fetch?: typeof fetch; timeoutMs?: number };
-
-const providerResponseSchema = z.object({
-  choices: z.array(z.object({ message: z.object({ content: z.string() }) })).min(1),
-});
 
 const SCOPE_RULE =
   "Anda adalah asisten analis kelayakan pembiayaan syariah BPRS. Tugas Anda hanya membantu menilai kelayakan pembiayaan. " +
@@ -33,39 +29,27 @@ async function callOpenRouterJson<T>(params: {
   maxTokens: number;
   options?: FetchOptions;
 }): Promise<T> {
-  if (!ENV.openRouterApiKey) throw new AiProviderError("Layanan AI belum dikonfigurasi");
-  const fetchImpl = params.options?.fetch ?? fetch;
+  const kind = Array.isArray(params.user) ? "vision" : "text";
+  if (!aiConfig(kind).enabled) throw new AiProviderError("Layanan AI belum dikonfigurasi");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), params.options?.timeoutMs ?? TIMEOUT_MS);
   try {
-    const response = await fetchImpl(`${ENV.openRouterBaseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ENV.openRouterApiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://ssci-sinergi-production.up.railway.app",
-        "X-Title": "SSCI Sinergi",
+    const { content } = await chatCompletion(kind, {
+      temperature: 0,
+      max_tokens: params.maxTokens,
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: params.name, strict: true, schema: params.jsonSchema },
       },
-      body: JSON.stringify({
-        model: OPENROUTER_ASSIST_MODEL,
-        temperature: 0,
-        max_tokens: params.maxTokens,
-        response_format: {
-          type: "json_schema",
-          json_schema: { name: params.name, strict: true, schema: params.jsonSchema },
-        },
-        messages: [
-          { role: "system", content: `${SCOPE_RULE}\n\n${params.system}` },
-          { role: "user", content: params.user },
-        ],
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new AiProviderError("Permintaan ke layanan AI gagal");
-    const provider = providerResponseSchema.parse(await response.json());
-    return params.schema.parse(JSON.parse(provider.choices[0]!.message.content));
+      messages: [
+        { role: "system", content: `${SCOPE_RULE}\n\n${params.system}` },
+        { role: "user", content: params.user },
+      ],
+    }, { fetch: params.options?.fetch, signal: controller.signal });
+    return params.schema.parse(parseJsonContent(content));
   } catch (error) {
     if (error instanceof AiProviderError) throw error;
+    if (error instanceof AiHttpError) throw new AiProviderError("Permintaan ke layanan AI gagal");
     throw new AiProviderError("Respons layanan AI tidak valid");
   } finally {
     clearTimeout(timeout);
@@ -207,7 +191,7 @@ export async function extractSupportingDocument(
     warnings: extracted.warnings.map(w => w.trim()).filter(Boolean),
     documentType: input.documentType,
     mismatches: compareWithDeclared(extracted, input.declared),
-    model: OPENROUTER_ASSIST_MODEL,
+    model: aiConfig("vision").model,
   };
 }
 
@@ -374,7 +358,7 @@ export async function checkApplicationConsistency(app: ApplicationSnapshot, opti
       issues: [...ruleIssues, ...ai.issues.map(i => ({ ...i, source: "ai" as const }))],
       summary: ai.summary,
       aiStatus: "generated",
-      model: OPENROUTER_ASSIST_MODEL,
+      model: aiConfig("text").model,
     };
   } catch {
     return {
@@ -457,7 +441,7 @@ export async function checkShariaConformity(app: ApplicationSnapshot, options?: 
       "clarifications berisi pertanyaan yang perlu dikonfirmasi analis ke nasabah. Ini catatan pendukung pilar Kepatuhan Syariah, bukan fatwa atau keputusan.",
     user: `DATA PENGAJUAN\n${describeApplication(app)}\n\nKUTIPAN FATWA DSN-MUI\n${fatwa.text || "(teks fatwa tidak tersedia)"}`,
   });
-  return { ...result, sources: fatwa.titles, model: OPENROUTER_ASSIST_MODEL };
+  return { ...result, sources: fatwa.titles, model: aiConfig("text").model };
 }
 
 // ---------------------------------------------------------------------------
@@ -520,7 +504,7 @@ export async function generateCommitteeBrief(input: CommitteeBriefInput, options
       `DSR ${input.policy.dsrRatio}% (${input.policy.isDsrCompliant ? "memenuhi" : "melebihi"} batas 40%). Kewenangan memutus: ${input.policy.approvalAuthority}. Taksasi agunan: ${input.policy.appraisal}.`,
     ].join("\n"),
   });
-  return { ...result, model: OPENROUTER_ASSIST_MODEL };
+  return { ...result, model: aiConfig("text").model };
 }
 
 // ---------------------------------------------------------------------------
@@ -675,7 +659,7 @@ export async function readBankStatement(
     months,
     confidence: extracted.confidence,
     warnings,
-    model: OPENROUTER_ASSIST_MODEL,
+    model: aiConfig("vision").model,
   };
 }
 
@@ -736,7 +720,7 @@ export async function draftBprsNarrative(
       "Hanya gunakan fakta dari data yang diberikan. Tulis kalimat biasa tanpa poin, tanpa tanda pisah panjang.",
     user: `Data pengajuan:\n${describeApplication({ ...app, customerName: "", customerId: "" })}\n\nIsian profil format BPRS:\n${answers || "-"}`,
   });
-  return { ...result, model: OPENROUTER_ASSIST_MODEL };
+  return { ...result, model: aiConfig("text").model };
 }
 
 export type ScoreComparisonInput = {
@@ -768,7 +752,7 @@ export function ruleScoreComparison(input: ScoreComparisonInput): string {
 
 export async function explainScoreComparison(input: ScoreComparisonInput, options?: FetchOptions): Promise<ScoreComparisonResult> {
   const fallback = ruleScoreComparison(input);
-  if (!ENV.openRouterApiKey) return { explanation: fallback, source: "aturan", model: null };
+  if (!aiConfig("text").enabled) return { explanation: fallback, source: "aturan", model: null };
   try {
     const result = await callOpenRouterJson({
       name: "score_comparison",
@@ -781,7 +765,7 @@ export async function explainScoreComparison(input: ScoreComparisonInput, option
         "Sebut kriteria yang paling banyak mengurangi poin dan apa yang dapat dilengkapi analis. Jangan menyarankan keputusan. Tanpa tanda pisah panjang.",
       user: `${fallback}\n\nRincian kriteria format BPRS:\n${input.bprs.criteria.map(c => `${c.label}: ${c.answer ?? "belum diisi"} (${c.points.toFixed(2)} dari ${c.maxPoints})`).join("\n")}`,
     });
-    return { explanation: result.explanation.trim() || fallback, source: "ai", model: OPENROUTER_ASSIST_MODEL };
+    return { explanation: result.explanation.trim() || fallback, source: "ai", model: aiConfig("text").model };
   } catch {
     return { explanation: fallback, source: "aturan", model: null };
   }

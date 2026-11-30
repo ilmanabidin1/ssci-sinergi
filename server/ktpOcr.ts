@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ENV } from "./_core/env";
+import { AiHttpError, aiConfig, chatCompletion, parseJsonContent } from "./aiProvider";
 
 export const OPENROUTER_KTP_OCR_MODEL = "openai/gpt-6-luna";
 export const KTP_OCR_TIMEOUT_MS = 20_000;
@@ -18,14 +18,8 @@ const ktpOcrResponseSchema = z.object({
   warnings: z.array(z.string()),
 }).strict();
 
-const openRouterResponseSchema = z.object({
-  choices: z.array(z.object({
-    message: z.object({ content: z.string() }),
-  })).min(1),
-});
-
 export type KtpOcrResult = z.infer<typeof ktpOcrResponseSchema> & {
-  model: typeof OPENROUTER_KTP_OCR_MODEL;
+  model: string;
 };
 
 export class KtpOcrInputError extends Error {}
@@ -58,7 +52,7 @@ function normalizeText(value: string | null): string | null {
   return normalized || null;
 }
 
-function normalizeResult(value: z.infer<typeof ktpOcrResponseSchema>): KtpOcrResult {
+function normalizeResult(value: z.infer<typeof ktpOcrResponseSchema>, model: string): KtpOcrResult {
   const customerId = normalizeText(value.customerId);
   if (customerId !== null && !/^\d{16}$/.test(customerId)) {
     throw new KtpOcrProviderError("OCR returned an invalid customer ID");
@@ -69,7 +63,7 @@ function normalizeResult(value: z.infer<typeof ktpOcrResponseSchema>): KtpOcrRes
     address: normalizeText(value.address),
     confidence: value.confidence,
     warnings: value.warnings.map(warning => warning.trim()).filter(Boolean),
-    model: OPENROUTER_KTP_OCR_MODEL,
+    model,
   };
 }
 
@@ -78,23 +72,13 @@ export async function extractKtpOcr(
   options: { fetch?: typeof fetch; timeoutMs?: number } = {}
 ): Promise<KtpOcrResult> {
   const bytes = decodeImage(input.imageBase64, input.contentType);
-  if (!ENV.openRouterApiKey) throw new KtpOcrProviderError("OCR provider unavailable");
+  if (!aiConfig("vision").enabled) throw new KtpOcrProviderError("OCR provider unavailable");
 
-  const fetchImpl = options.fetch ?? fetch;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? KTP_OCR_TIMEOUT_MS);
 
   try {
-    const response = await fetchImpl(`${ENV.openRouterBaseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ENV.openRouterApiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://ssci-sinergi-production.up.railway.app",
-        "X-Title": "SSCI Sinergi",
-      },
-      body: JSON.stringify({
-        model: OPENROUTER_KTP_OCR_MODEL,
+    const { content, model } = await chatCompletion("vision", {
         temperature: 0,
         max_tokens: 500,
         response_format: {
@@ -129,16 +113,12 @@ export async function extractKtpOcr(
             }],
           },
         ],
-      }),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) throw new KtpOcrProviderError("OCR provider request failed");
-    const providerResponse = openRouterResponseSchema.parse(await response.json());
-    const extracted = ktpOcrResponseSchema.parse(JSON.parse(providerResponse.choices[0]!.message.content));
-    return normalizeResult(extracted);
+    }, { fetch: options.fetch, signal: controller.signal });
+    const extracted = ktpOcrResponseSchema.parse(parseJsonContent(content));
+    return normalizeResult(extracted, model);
   } catch (error) {
     if (error instanceof KtpOcrProviderError) throw error;
+    if (error instanceof AiHttpError) throw new KtpOcrProviderError("OCR provider request failed");
     throw new KtpOcrProviderError("OCR provider response was invalid");
   } finally {
     clearTimeout(timeout);
