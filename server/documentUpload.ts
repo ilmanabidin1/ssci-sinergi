@@ -1,6 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { BPRS_SEGMENT_DETAILS } from "@shared/bprsPolicy";
 
 export const MAX_DOCUMENT_SIZE = 5 * 1024 * 1024;
 export const DOCUMENT_TYPES = [
@@ -22,6 +24,19 @@ export const DOCUMENT_TYPES = [
   "SPT Pajak",
   "Lainnya",
 ] as const;
+/**
+ * Jenis dokumen yang boleh diunggah: jenis dasar di atas dan semua butir daftar persyaratan segmen
+ * (misalnya "Slip Gaji Terakhir"), karena halaman detail memakai nama butir itu apa adanya.
+ */
+export const ACCEPTED_DOCUMENT_TYPES: ReadonlySet<string> = new Set<string>([
+  ...DOCUMENT_TYPES,
+  ...Object.values(BPRS_SEGMENT_DETAILS).flatMap(segment => segment.requiredDocuments),
+]);
+
+export const documentTypeSchema = z.string().trim().refine(value => ACCEPTED_DOCUMENT_TYPES.has(value), {
+  message: "Jenis dokumen tidak dikenali. Muat ulang halaman lalu coba lagi.",
+});
+
 export const CONTENT_TYPES = ["application/pdf", "image/jpeg", "image/png"] as const;
 export type DocumentContentType = (typeof CONTENT_TYPES)[number];
 

@@ -28,7 +28,7 @@ import { toast } from "sonner";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useEffect, useRef, useState } from "react";
 import { formatDateTime } from "@/lib/format";
-import { documentLabel } from "@shared/workflow";
+import { documentLabel, uploadDocumentTypes } from "@shared/workflow";
 
 const SHARIA_COMPLIANCE_LABELS: Record<string, string> = { yes: "Ya, sepenuhnya", partial: "Sebagian", no: "Tidak" };
 const AKAD_LABELS: Record<string, string> = { murabahah: "Murabahah", mudharabah: "Mudharabah", qardh: "Al-Qardh", multijasa: "Ijarah Multijasa" };
@@ -502,7 +502,7 @@ export default function ApplicationDetail() {
   const appLegalDocs = Array.isArray(data?.application?.legalDocuments)
     ? (data.application.legalDocuments as Array<{ type: string }>).map(d => d.type)
     : [];
-  const documentTypes = Array.from(new Set(["KTP", "NPWP", "NIB", ...appLegalDocs]));
+  const documentTypes = uploadDocumentTypes(application.productSegment, appLegalDocs);
   const ticket = `SSCI-${application.id.toString().padStart(5, "0")}`;
   const activeClassification = assessment ? assessment.overrideClassification ?? assessment.classification : "";
   const previewDocument = previewId != null ? (documentsQuery.data ?? []).find(d => d.id === previewId) ?? null : null;

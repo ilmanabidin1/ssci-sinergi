@@ -16,6 +16,15 @@ export const TRACK_REQUIREMENTS: Record<ReviewTrack, { verifiedDocuments: string
   lengkap: { verifiedDocuments: ["KTP", "NPWP", "NIB"], minSurveyPhotos: 1 },
 };
 
+/** Segmen tanpa usaha sendiri (karyawan, guru) tidak punya NIB, jadi NIB tidak diwajibkan. */
+const SEGMENTS_WITHOUT_NIB = new Set(["karyawan_swasta", "guru_sertifikasi"]);
+
+/** Dokumen wajib terverifikasi untuk satu jalur, disesuaikan dengan segmen nasabah. */
+export function requiredDocumentsFor(track: ReviewTrack, segment?: string | null): string[] {
+  const docs = TRACK_REQUIREMENTS[track].verifiedDocuments;
+  return segment && SEGMENTS_WITHOUT_NIB.has(segment) ? docs.filter(d => d !== "NIB") : docs;
+}
+
 export function determineReviewTrack(input: { requestedAmount: number | string; isRelatedParty?: string | null }): ReviewTrack {
   const amount = Number(input.requestedAmount);
   if (input.isRelatedParty === "yes") return "lengkap";
@@ -30,10 +39,11 @@ export function evaluateExitGate(input: {
   documents: Array<{ documentType: string; status: string }>;
   surveyPhotoCount: number;
   openCustomerRequests: number;
+  segment?: string | null;
 }): ExitGate {
   const requirements = TRACK_REQUIREMENTS[input.track];
   const verified = new Set(input.documents.filter(d => d.status === "verified").map(d => d.documentType.toUpperCase()));
-  const items: ExitGateItem[] = requirements.verifiedDocuments.map(type => ({
+  const items: ExitGateItem[] = requiredDocumentsFor(input.track, input.segment).map(type => ({
     label: `Dokumen ${type} diunggah dan diverifikasi checker`,
     ok: verified.has(type),
   }));

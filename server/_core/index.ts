@@ -39,7 +39,9 @@ async function startServer() {
   const app = express();
   const server = createServer(app);
   // Configure body parser with larger size limit for file uploads
-  app.use(express.json({ limit: "2mb" }));
+  // Berkas dikirim sebagai base64 (sepertiga lebih besar). Satu dokumen maksimal 5MB menjadi sekitar
+  // 6,7MB; pembacaan rekening koran bisa membawa sampai 6 halaman gambar.
+  app.use(express.json({ limit: "45mb" }));
   app.use(express.urlencoded({ limit: "2mb", extended: true }));
   app.get("/api/health", (_req, res) => res.status(200).json({ ok: true }));
   const uploadDir = process.env.UPLOAD_DIR || "/data/uploads";

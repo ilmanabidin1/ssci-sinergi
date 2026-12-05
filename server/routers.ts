@@ -18,10 +18,10 @@ import { hashPassword, verifyPassword } from "./passwordAuth";
 import { decodeLogo, LOGO_CONTENT_TYPES, LogoUploadError, storeLogo } from "./logoUpload";
 import { sdk } from "./_core/sdk";
 import { ENV } from "./_core/env";
-import { CONTENT_TYPES, DOCUMENT_TYPES, decodeDocumentData, sanitizeOriginalName, storeDocument } from "./documentUpload";
+import { CONTENT_TYPES, DOCUMENT_TYPES, documentTypeSchema, decodeDocumentData, sanitizeOriginalName, storeDocument } from "./documentUpload";
 import { isSameActor, maskNik } from "@shared/privacy";
 import { runSensitivity } from "./sensitivity";
-import { determineReviewTrack, evaluateExitGate, TRACK_REQUIREMENTS } from "@shared/reviewTrack";
+import { determineReviewTrack, evaluateExitGate, requiredDocumentsFor, TRACK_REQUIREMENTS } from "@shared/reviewTrack";
 import { DEMO_DOCUMENT_PREFIX, makeSampleDocumentPdf, makeSampleSurveyPng } from "./demoDocuments";
 import { computeCompleteness, syncLegalDocuments } from "@shared/workflow";
 import { buildEnrollment, clearLoginFailures, decryptSecret, encryptSecret, generateTotpSecret, isLoginLocked, recordLoginFailure, verifyTotp } from "./twoFactor";
@@ -134,6 +134,7 @@ async function computeExitGate(application: ApplicationRecord, organizationId: n
     documents,
     surveyPhotoCount: photos.length,
     openCustomerRequests: requests.filter(r => r.status === "open").length,
+    segment: application.productSegment,
   });
 }
 
@@ -183,6 +184,7 @@ async function loadWorkflow(application: ApplicationRecord, organizationId: numb
     bprsMissingCriteria: badan ? [] : scoreForTemplate(templateFor(profile, application.incomeSourceType), profile, toBprsApplication(application)).missing,
     badanUsaha: badan,
     financialStatementsMissing: badan ? missingFinancialItems(application.companyProfile?.financials) : undefined,
+    segment: application.productSegment,
   });
   return { track, completeness };
 }
@@ -1304,7 +1306,7 @@ export const appRouter = router({
 
   documents: router({
     uploadDocument: makerProcedure.input(z.object({
-      applicationId: z.number().int().positive(), documentType: z.enum(DOCUMENT_TYPES),
+      applicationId: z.number().int().positive(), documentType: documentTypeSchema,
       originalName: z.string().trim().min(1).max(255), contentType: z.enum(CONTENT_TYPES), data: z.string().min(1),
     })).mutation(async ({ input, ctx }) => {
       let bytes: Buffer;
@@ -1334,7 +1336,7 @@ export const appRouter = router({
       ]);
       let uploaded = 0;
       let verified = 0;
-      for (const type of requirements.verifiedDocuments) {
+      for (const type of requiredDocumentsFor(determineReviewTrack(application), application.productSegment)) {
         const latest = documents.find(d => d.documentType.toUpperCase() === type);
         if (latest?.status === "verified") continue;
         let documentId = latest?.status === "uploaded" ? latest.id : null;

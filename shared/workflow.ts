@@ -1,4 +1,4 @@
-import { TRACK_REQUIREMENTS, type ReviewTrack } from "./reviewTrack";
+import { TRACK_REQUIREMENTS, requiredDocumentsFor, type ReviewTrack } from "./reviewTrack";
 
 /**
  * Tahap kerja satu pengajuan dan daftar kelengkapan tunggal. Dipakai halaman
@@ -40,6 +40,8 @@ export type CompletenessInput = {
    */
   badanUsaha?: boolean;
   financialStatementsMissing?: string[];
+  /** Segmen produk; karyawan dan guru tidak diwajibkan NIB. */
+  segment?: string | null;
 };
 
 export type Completeness = {
@@ -64,6 +66,18 @@ export function latestStatusByType(documents: Array<{ documentType: string; stat
   return map;
 }
 
+/**
+ * Butir daftar persyaratan badan hukum yang sama dengan dokumen dasar (NIB, NPWP badan).
+ * Tidak ditampilkan dua kali; unggahannya memakai jenis dasar.
+ */
+const BASE_DOCUMENT_ALIASES = new Set(["NIB (Nomor Induk Berusaha)", "NPWP Badan Usaha"]);
+
+/** Daftar jenis dokumen yang diunggah untuk satu pengajuan: dokumen dasar lalu daftar persyaratan segmen. */
+export function uploadDocumentTypes(segment: string | null | undefined, legalDocumentTypes: string[]): string[] {
+  const base = requiredDocumentsFor("lengkap", segment);
+  return Array.from(new Set([...base, ...legalDocumentTypes.filter(t => !BASE_DOCUMENT_ALIASES.has(t))]));
+}
+
 /** Nama dokumen untuk tampilan. Pada badan hukum, KTP berarti KTP penanggung jawab dan NPWP berarti NPWP badan. */
 export function documentLabel(type: string, badanUsaha = false): string {
   if (!badanUsaha) return type;
@@ -74,7 +88,7 @@ export function documentLabel(type: string, badanUsaha = false): string {
 }
 
 export function computeCompleteness(input: CompletenessInput): Completeness {
-  const required = TRACK_REQUIREMENTS[input.track];
+  const required = { ...TRACK_REQUIREMENTS[input.track], verifiedDocuments: requiredDocumentsFor(input.track, input.segment) };
   const byType = latestStatusByType(input.documents);
   const notUploaded = required.verifiedDocuments.filter(t => !byType.has(t) || byType.get(t) === "rejected");
   const notVerified = required.verifiedDocuments.filter(t => byType.get(t) !== "verified");
